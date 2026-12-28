@@ -20,8 +20,11 @@ import (
 // TestMatrixLoads 支持矩阵里的每种组合都能被 Xray 加载
 func TestMatrixLoads(t *testing.T) {
 	var ins []proxy.NodeInbound
+	used := make(map[uint16]bool)
 	add := func(in proxy.Inbound) {
-		in.Port = freePort()
+		for in.Port = freePort(); used[in.Port]; in.Port = freePort() {
+		}
+		used[in.Port] = true
 		ins = append(ins, proxy.NodeInbound{ID: uint(len(ins) + 1), Inbound: in})
 	}
 	for _, s := range proxy.GetCapabilities().Matrix {
@@ -50,7 +53,9 @@ func TestMatrixLoads(t *testing.T) {
 					}
 					add(inboundOf(s.Protocol, tr, sec, st))
 				}
-				if s.Options.Flows == nil && s.Options.Methods == nil {
+				if s.Protocol == proxy.DokodemoDoor {
+					add(inboundOf(s.Protocol, tr, sec, proxy.DokodemoSettings{Address: "127.0.0.1", Port: uint16(rawAddr.Port), Network: "tcp,udp"}))
+				} else if s.Options.Flows == nil && s.Options.Methods == nil {
 					add(inboundOf(s.Protocol, tr, sec, object{}))
 				}
 			}
@@ -64,9 +69,13 @@ func TestMatrixLoads(t *testing.T) {
 	if len(n.running) != len(ins) {
 		t.Fatalf("应运行 %d 个入站，实际 %d 个", len(ins), len(n.running))
 	}
-	// 没有用户时不能监听：Shadowsocks 会退化为只认服务端密钥的单用户模式
+	// 没有用户时普通入站不能监听：Shadowsocks 会退化为只认服务端密钥的单用户模式；
+	// 中转入站无用户照常运行
 	n.mustApply(t, ins)
 	for _, in := range ins {
+		if in.Protocol == proxy.DokodemoDoor {
+			continue
+		}
 		if c, err := gonet.Dial("tcp", gonet.JoinHostPort("127.0.0.1", itoa(in.Port))); err == nil {
 			c.Close()
 			t.Fatalf("没有用户时 %s 仍在监听", in.Protocol)

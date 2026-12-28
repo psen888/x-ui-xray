@@ -51,6 +51,10 @@ func Lookup(p Protocol, c Core) (Support, bool) {
 
 func newSupport(p Protocol, c Core) Support {
 	s := Support{Protocol: p, Core: c, Transports: c.transports(), Securities: p.securities(c)}
+	if p == DokodemoDoor {
+		// 中转没有传输方式和安全层，网络类型在 Settings 里
+		s.Transports = []TransportType{TCP}
+	}
 	switch p {
 	case VLESS:
 		s.Options.Flows = []string{FlowNone}
@@ -76,6 +80,8 @@ func (p Protocol) securities(c Core) []SecurityType {
 		return []SecurityType{SecurityNone, SecurityTLS}
 	case VMess, Trojan, Shadowsocks:
 		return []SecurityType{SecurityNone, SecurityTLS}
+	case DokodemoDoor:
+		return []SecurityType{SecurityNone}
 	}
 	return nil
 }

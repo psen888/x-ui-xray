@@ -10,9 +10,14 @@ const (
 	VMess       Protocol = "vmess"
 	Trojan      Protocol = "trojan"
 	Shadowsocks Protocol = "shadowsocks"
+	// DokodemoDoor 是端口中转：把入站端口的流量原样转发到目标地址，无用户概念，不进订阅
+	DokodemoDoor Protocol = "dokodemo-door"
+	// Hysteria2、TUIC 只用于手动/外部节点，管理节点入站不支持，不在 Protocols 里
+	Hysteria2 Protocol = "hysteria2"
+	TUIC      Protocol = "tuic"
 )
 
-var Protocols = []Protocol{VLESS, VMess, Trojan, Shadowsocks}
+var Protocols = []Protocol{VLESS, VMess, Trojan, Shadowsocks, DokodemoDoor}
 
 // Core 是实际运行代理的内核
 type Core string

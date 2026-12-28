@@ -33,18 +33,21 @@ type gate struct {
 	mu      sync.Mutex
 	// 键为入站的 tag，不在其中的入站视为已停止
 	conns map[string]map[*conn]struct{}
+	// relay 为中转入站的 tag：无用户，不限流、不计流量
+	relay map[string]bool
 }
 
 type conn struct{ cancel context.CancelFunc }
 
 func newGate(l *core.Limiter) *gate {
-	return &gate{limiter: l, conns: make(map[string]map[*conn]struct{})}
+	return &gate{limiter: l, conns: make(map[string]map[*conn]struct{}), relay: make(map[string]bool)}
 }
 
-func (g *gate) open(tag string) {
+func (g *gate) open(tag string, relay bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.conns[tag] = make(map[*conn]struct{})
+	g.relay[tag] = relay
 }
 
 // close 断开入站的全部连接，并拒绝还在握手的和多路复用连接中新开的
@@ -55,11 +58,18 @@ func (g *gate) close(tag string) {
 		c.cancel() // 只取消 ctx，不会回头申请 g.mu
 	}
 	delete(g.conns, tag)
+	delete(g.relay, tag)
 }
 
 // enter 登记一条连接并交给 Limiter 检查，通过时返回会话和结束时要调用的函数
 func (g *gate) enter(in *session.Inbound, cancel context.CancelFunc) (*core.Session, func(), error) {
-	if in == nil || in.User == nil {
+	if in == nil {
+		return nil, nil, errNoUser
+	}
+	g.mu.Lock()
+	relay := g.relay[in.Tag]
+	g.mu.Unlock()
+	if in.User == nil && !relay {
 		return nil, nil, errNoUser
 	}
 	if !in.Source.IsValid() || !in.Source.Address.Family().IsIP() {
@@ -81,6 +91,10 @@ func (g *gate) enter(in *session.Inbound, cancel context.CancelFunc) (*core.Sess
 		g.mu.Lock()
 		delete(conns, c)
 		g.mu.Unlock()
+	}
+	if relay {
+		// 中转连接不对应用户：不限流、不计流量，返回空会话
+		return nil, leave, nil
 	}
 	s, err := g.limiter.Accept(in.User.Email, src, cancel)
 	if err != nil {
@@ -132,6 +146,9 @@ func (d *limitedDispatcher) DispatchLink(ctx context.Context, dest net.Destinati
 		return err
 	}
 	defer leave()
+	if s == nil {
+		return d.Dispatcher.DispatchLink(ctx, dest, link)
+	}
 	// splice 让系统直接在两个连接之间拷贝下行数据，不经过下面的 limitedWriter
 	in.CanSpliceCopy = noSplice
 	return d.Dispatcher.DispatchLink(ctx, dest, &transport.Link{

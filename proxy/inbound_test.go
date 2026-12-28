@@ -67,6 +67,11 @@ func TestNormalize(t *testing.T) {
 		{"SS AEAD 不需要密钥", Inbound{Port: 1, Protocol: Shadowsocks, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"method":"aes-256-gcm","password":"x"}`)}, "settings.password"},
 		{"SS 2022 密钥长度", Inbound{Port: 1, Protocol: Shadowsocks, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"method":"2022-blake3-aes-256-gcm","password":"AAAAAAAAAAAAAAAAAAAAAA=="}`)}, "settings.password"},
 		{"SS 2022", Inbound{Port: 1, Protocol: Shadowsocks, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"method":"2022-blake3-aes-128-gcm","password":"AAAAAAAAAAAAAAAAAAAAAA=="}`)}, ""},
+		{"dokodemo-door 中转", Inbound{Port: 1, Protocol: DokodemoDoor, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"address":"example.com","port":443,"network":"tcp"}`)}, ""},
+		{"dokodemo-door 缺目标地址", Inbound{Port: 1, Protocol: DokodemoDoor, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"port":443}`)}, "settings.address"},
+		{"dokodemo-door 目标端口为 0", Inbound{Port: 1, Protocol: DokodemoDoor, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"address":"example.com"}`)}, "settings.port"},
+		{"dokodemo-door 网络不对", Inbound{Port: 1, Protocol: DokodemoDoor, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`{"address":"example.com","port":443,"network":"sctp"}`)}, "settings.network"},
+		{"dokodemo-door 不能用 TLS", Inbound{Port: 1, Protocol: DokodemoDoor, Core: Xray, Transport: Transport{Type: TCP}, Security: tls(), Settings: json.RawMessage(`{"address":"example.com","port":443}`)}, "security.type"},
 		{"settings 不是对象", Inbound{Port: 1, Protocol: VLESS, Core: Xray, Transport: Transport{Type: TCP}, Security: Security{Type: SecurityNone}, Settings: json.RawMessage(`[]`)}, "settings"},
 	}
 	for _, c := range cases {

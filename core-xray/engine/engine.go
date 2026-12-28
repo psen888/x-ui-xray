@@ -82,15 +82,17 @@ func (e *Engine) Apply(cfg proxy.NodeConfig) map[uint]error {
 	for _, u := range cfg.Users {
 		users[u.Key()] = u
 	}
-	if len(users) > 0 {
-		for _, in := range cfg.Inbounds {
-			spec, err := newInboundSpec(in, cfg.Certificates)
-			if err != nil {
-				errs[in.ID] = err
-				continue
-			}
-			want[in.ID] = spec
+	for _, in := range cfg.Inbounds {
+		// 没有用户时普通入站不能监听（Shadowsocks 会退化为单用户模式），中转入站无用户照常运行
+		if len(users) == 0 && in.Protocol != proxy.DokodemoDoor {
+			continue
 		}
+		spec, err := newInboundSpec(in, cfg.Certificates)
+		if err != nil {
+			errs[in.ID] = err
+			continue
+		}
+		want[in.ID] = spec
 	}
 	// 先全部停完再启动，入站之间才能互换端口
 	for id, r := range e.running {
@@ -106,7 +108,7 @@ func (e *Engine) Apply(cfg proxy.NodeConfig) map[uint]error {
 		} else {
 			e.started++
 			r = &runningInbound{spec: spec, tag: fmt.Sprintf("in-%d-%d", id, e.started), users: users}
-			e.gate.open(r.tag)
+			e.gate.open(r.tag, spec.relay())
 			e.running[id] = r
 			err = e.listen(r)
 		}
@@ -154,6 +156,10 @@ func (e *Engine) stop(r *runningInbound) {
 
 // updateUsers 把运行中入站的用户换成 users，不影响仍在列表中的用户的连接
 func (e *Engine) updateUsers(r *runningInbound, users map[string]proxy.NodeUser) error {
+	if r.spec.relay() {
+		r.users = users
+		return nil
+	}
 	old := r.users
 	r.users = users
 	var added []proxy.NodeUser

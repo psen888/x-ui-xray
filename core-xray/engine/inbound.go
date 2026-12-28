@@ -31,6 +31,7 @@ type inboundSpec struct {
 	Cert proxy.Certificate
 	ss   proxy.ShadowsocksSettings
 	vl   proxy.VLESSSettings
+	dk   proxy.DokodemoSettings
 }
 
 func newInboundSpec(in proxy.NodeInbound, certs []proxy.Certificate) (*inboundSpec, error) {
@@ -51,6 +52,8 @@ func newInboundSpec(in proxy.NodeInbound, certs []proxy.Certificate) (*inboundSp
 		err = json.Unmarshal(in.Settings, &s.vl)
 	case proxy.Shadowsocks:
 		err = json.Unmarshal(in.Settings, &s.ss)
+	case proxy.DokodemoDoor:
+		err = json.Unmarshal(in.Settings, &s.dk)
 	case proxy.VMess, proxy.Trojan:
 	}
 	return s, err
@@ -69,6 +72,9 @@ func (s *inboundSpec) userListFrozen() bool {
 	return s.In.Protocol == proxy.Shadowsocks && s.ss.Is2022()
 }
 
+// relay 表示中转入站：无用户概念，不挂 clients、不做用户流量统计
+func (s *inboundSpec) relay() bool { return s.In.Protocol == proxy.DokodemoDoor }
+
 // build 用 Xray 自己的解析器生成入站配置，users 不能为空：Shadowsocks 没有用户时会变成单用户模式
 func (s *inboundSpec) build(tag string, users []proxy.NodeUser) (*xcore.InboundHandlerConfig, error) {
 	clients := make([]object, len(users))
@@ -76,6 +82,12 @@ func (s *inboundSpec) build(tag string, users []proxy.NodeUser) (*xcore.InboundH
 		clients[i] = s.client(u)
 	}
 	settings := object{"clients": clients}
+	if s.relay() {
+		settings = object{
+			"address": s.dk.Address, "port": s.dk.Port,
+			"network": s.dk.Network, "followRedirect": s.dk.FollowRedirect,
+		}
+	}
 	switch s.In.Protocol {
 	case proxy.VLESS:
 		settings["decryption"] = "none"
@@ -86,10 +98,15 @@ func (s *inboundSpec) build(tag string, users []proxy.NodeUser) (*xcore.InboundH
 		}
 	case proxy.VMess, proxy.Trojan:
 	}
-	b, err := json.Marshal(object{"inbounds": []object{{
+	inbound := object{
 		"tag": tag, "listen": s.listen(), "port": s.In.Port, "protocol": s.In.Protocol,
 		"settings": settings, "streamSettings": s.stream(),
-	}}})
+	}
+	if s.relay() {
+		// 中转的网络类型在 settings 里，streamSettings 的 tcp 会让它只监听 TCP
+		delete(inbound, "streamSettings")
+	}
+	b, err := json.Marshal(object{"inbounds": []object{inbound}})
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +219,8 @@ func (s *inboundSpec) networks() []string {
 		return []string{"udp"}
 	}
 	switch s.In.Protocol {
+	case proxy.DokodemoDoor:
+		return strings.Split(s.dk.Network, ",")
 	case proxy.Shadowsocks:
 		return []string{"tcp", "udp"}
 	case proxy.VLESS, proxy.VMess, proxy.Trojan:

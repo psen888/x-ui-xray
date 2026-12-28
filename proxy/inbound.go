@@ -59,6 +59,14 @@ type VLESSSettings struct {
 	Flow string `json:"flow"`
 }
 
+// DokodemoSettings 是 dokodemo-door 中转的目标；Network 为 tcp、udp 或 tcp,udp
+type DokodemoSettings struct {
+	Address        string `json:"address"`
+	Port           uint16 `json:"port"`
+	Network        string `json:"network"`
+	FollowRedirect bool   `json:"follow_redirect,omitempty"`
+}
+
 type ShadowsocksSettings struct {
 	Method   string `json:"method"`
 	Password string `json:"password"`
@@ -250,6 +258,8 @@ func (in *Inbound) normalizeSettings(support Support) error {
 		out, err = decodeSettings(in.Settings, func(s *ShadowsocksSettings) error { return s.validate(support) })
 	case VMess, Trojan:
 		out, err = decodeSettings(in.Settings, func(*emptySettings) error { return nil })
+	case DokodemoDoor:
+		out, err = decodeSettings(in.Settings, func(s *DokodemoSettings) error { return s.validate() })
 	}
 	if err != nil {
 		return err
@@ -278,6 +288,24 @@ func (s *VLESSSettings) validate(in *Inbound, support Support) error {
 	}
 	if s.Flow == FlowVision && (in.Transport.Type != TCP || in.Security.Type == SecurityNone) {
 		return fieldErr("settings.flow", "此流控需要 TCP 传输，并启用 TLS 或 REALITY")
+	}
+	return nil
+}
+
+func (s *DokodemoSettings) validate() error {
+	s.Address = strings.TrimSpace(s.Address)
+	if !validHost(s.Address) {
+		return fieldErr("settings.address", "目标地址应为域名或 IP")
+	}
+	if s.Port == 0 {
+		return fieldErr("settings.port", "目标端口应为 1～65535")
+	}
+	s.Network = strings.ToLower(strings.TrimSpace(s.Network))
+	if s.Network == "" {
+		s.Network = "tcp,udp"
+	}
+	if !slices.Contains([]string{"tcp", "udp", "tcp,udp"}, s.Network) {
+		return fieldErr("settings.network", "网络应为 tcp、udp 或 tcp,udp")
 	}
 	return nil
 }
