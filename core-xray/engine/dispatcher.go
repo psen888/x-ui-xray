@@ -33,21 +33,35 @@ type gate struct {
 	mu      sync.Mutex
 	// 键为入站的 tag，不在其中的入站视为已停止
 	conns map[string]map[*conn]struct{}
-	// relay 为中转入站的 tag：无用户，不限流、不计流量
-	relay map[string]bool
+	// relay 为中转入站的 tag 到绑定用户的 Key：空串表示未绑定，不限流、不计流量；
+	// 绑定了但用户不在当前配置中时是一个 Limiter 里不存在的 Key，连接会被拒绝
+	relay map[string]string
 }
 
 type conn struct{ cancel context.CancelFunc }
 
 func newGate(l *core.Limiter) *gate {
-	return &gate{limiter: l, conns: make(map[string]map[*conn]struct{}), relay: make(map[string]bool)}
+	return &gate{limiter: l, conns: make(map[string]map[*conn]struct{}), relay: make(map[string]string)}
 }
 
-func (g *gate) open(tag string, relay bool) {
+// open 登记入站；relay 为 true 时 userKey 是中转绑定的用户 Key，未绑定传空串
+func (g *gate) open(tag string, relay bool, userKey string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.conns[tag] = make(map[*conn]struct{})
-	g.relay[tag] = relay
+	if relay {
+		g.relay[tag] = userKey
+	}
+}
+
+// setRelayUser 更新运行中中转入站绑定的用户，不重启入站；已有连接继续按原用户计流量，
+// 用户被移出配置时由 Limiter 断开
+func (g *gate) setRelayUser(tag, userKey string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, ok := g.relay[tag]; ok {
+		g.relay[tag] = userKey
+	}
 }
 
 // close 断开入站的全部连接，并拒绝还在握手的和多路复用连接中新开的
@@ -67,7 +81,7 @@ func (g *gate) enter(in *session.Inbound, cancel context.CancelFunc) (*core.Sess
 		return nil, nil, errNoUser
 	}
 	g.mu.Lock()
-	relay := g.relay[in.Tag]
+	relayKey, relay := g.relay[in.Tag]
 	g.mu.Unlock()
 	if in.User == nil && !relay {
 		return nil, nil, errNoUser
@@ -92,11 +106,15 @@ func (g *gate) enter(in *session.Inbound, cancel context.CancelFunc) (*core.Sess
 		delete(conns, c)
 		g.mu.Unlock()
 	}
-	if relay {
-		// 中转连接不对应用户：不限流、不计流量，返回空会话
+	if relay && relayKey == "" {
+		// 未绑定的中转连接不对应用户：不限流、不计流量，返回空会话
 		return nil, leave, nil
 	}
-	s, err := g.limiter.Accept(in.User.Email, src, cancel)
+	key := relayKey
+	if !relay {
+		key = in.User.Email
+	}
+	s, err := g.limiter.Accept(key, src, cancel)
 	if err != nil {
 		leave()
 		return nil, nil, err

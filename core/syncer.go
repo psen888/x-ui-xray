@@ -120,7 +120,9 @@ func (s *syncer) flush() error {
 }
 
 func (s *syncer) apply() {
-	s.limiter.Update(s.applied.Config.Users)
+	// 中转绑定的用户也要进 Limiter 计流量和限速，即使他们不能使用普通入站
+	users := slices.Concat(s.applied.Config.Users, s.applied.Config.RelayUsers)
+	s.limiter.Update(users)
 	failed := s.engine.Apply(s.applied.Config)
 	errs := make([]proxy.InboundError, 0, len(failed))
 	for _, id := range slices.Sorted(maps.Keys(failed)) {

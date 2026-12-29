@@ -12,12 +12,19 @@ import (
 type NodeConfig struct {
 	Inbounds     []NodeInbound `json:"inbounds"`
 	Certificates []Certificate `json:"certificates"`
-	// 每个用户可以使用全部入站
+	// 每个用户可以使用全部普通入站
 	Users []NodeUser `json:"users"`
+	// 只为中转入站计流量而下发的用户：不在 Users 里时也不能使用普通入站。
+	// 绑定的用户已在 Users 中时不重复出现
+	RelayUsers []NodeUser `json:"relay_users,omitempty"`
 }
 
 type NodeInbound struct {
 	ID uint `json:"id"`
+	// UserID 只用于 dokodemo-door 中转：绑定的用户，流量计入该用户并受其限速/设备数约束，
+	// 用户不可用（禁用/到期/流量用完）时中转停止转发。0 表示不绑定，照常转发不统计。
+	// 中转没有认证、无法区分连接属于谁，所以只能绑一个用户
+	UserID uint `json:"user_id,omitempty"`
 	Inbound
 }
 

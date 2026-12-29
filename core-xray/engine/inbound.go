@@ -32,13 +32,16 @@ type inboundSpec struct {
 	ss   proxy.ShadowsocksSettings
 	vl   proxy.VLESSSettings
 	dk   proxy.DokodemoSettings
+	// 中转绑定的用户 ID，0 表示未绑定。不参与 equal：改绑用户不重启入站
+	relayUserID uint
 }
 
 func newInboundSpec(in proxy.NodeInbound, certs []proxy.Certificate) (*inboundSpec, error) {
 	if err := in.Normalize(); err != nil {
 		return nil, err
 	}
-	s := &inboundSpec{In: in}
+	s := &inboundSpec{In: in, relayUserID: in.UserID}
+	s.In.UserID = 0
 	if tls := in.Security.TLS; tls != nil {
 		i := slices.IndexFunc(certs, func(c proxy.Certificate) bool { return c.ID == tls.CertificateID })
 		if i < 0 || certs[i].CertPEM == "" {
@@ -72,7 +75,7 @@ func (s *inboundSpec) userListFrozen() bool {
 	return s.In.Protocol == proxy.Shadowsocks && s.ss.Is2022()
 }
 
-// relay 表示中转入站：无用户概念，不挂 clients、不做用户流量统计
+// relay 表示中转入站：不挂 clients；绑定用户时由 gate 按该用户计流量
 func (s *inboundSpec) relay() bool { return s.In.Protocol == proxy.DokodemoDoor }
 
 // build 用 Xray 自己的解析器生成入站配置，users 不能为空：Shadowsocks 没有用户时会变成单用户模式

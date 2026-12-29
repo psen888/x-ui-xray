@@ -82,6 +82,14 @@ func (e *Engine) Apply(cfg proxy.NodeConfig) map[uint]error {
 	for _, u := range cfg.Users {
 		users[u.Key()] = u
 	}
+	// 中转绑定的用户可能只在 RelayUsers 里（不能使用普通入站）
+	byID := make(map[uint]proxy.NodeUser, len(cfg.Users)+len(cfg.RelayUsers))
+	for _, u := range cfg.Users {
+		byID[u.ID] = u
+	}
+	for _, u := range cfg.RelayUsers {
+		byID[u.ID] = u
+	}
 	for _, in := range cfg.Inbounds {
 		// 没有用户时普通入站不能监听（Shadowsocks 会退化为单用户模式），中转入站无用户照常运行
 		if len(users) == 0 && in.Protocol != proxy.DokodemoDoor {
@@ -104,11 +112,15 @@ func (e *Engine) Apply(cfg proxy.NodeConfig) map[uint]error {
 	for id, spec := range want {
 		var err error
 		if r := e.running[id]; r != nil {
+			r.spec = spec
+			if spec.relay() {
+				e.gate.setRelayUser(r.tag, relayUserKey(spec, byID))
+			}
 			err = e.updateUsers(r, users)
 		} else {
 			e.started++
 			r = &runningInbound{spec: spec, tag: fmt.Sprintf("in-%d-%d", id, e.started), users: users}
-			e.gate.open(r.tag, spec.relay())
+			e.gate.open(r.tag, spec.relay(), relayUserKey(spec, byID))
 			e.running[id] = r
 			err = e.listen(r)
 		}
@@ -232,4 +244,17 @@ func (e *Engine) Close() error {
 		delete(e.running, id)
 	}
 	return e.xray.Close()
+}
+
+// relayUserKey 返回中转绑定用户在 Limiter 中的 Key：未绑定为空串（不统计）；
+// 绑定了但用户不在配置中（禁用/到期/流量用完，面板不再下发）时返回一个不存在的 Key，
+// gate 据此拒绝连接，与普通入站用户不可用时无法认证一致
+func relayUserKey(spec *inboundSpec, byID map[uint]proxy.NodeUser) string {
+	if !spec.relay() || spec.relayUserID == 0 {
+		return ""
+	}
+	if u, ok := byID[spec.relayUserID]; ok {
+		return u.Key()
+	}
+	return fmt.Sprintf("relay-user-%d", spec.relayUserID)
 }
