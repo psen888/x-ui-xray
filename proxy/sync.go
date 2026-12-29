@@ -17,6 +17,10 @@ type NodeConfig struct {
 	// 只为中转入站计流量而下发的用户：不在 Users 里时也不能使用普通入站。
 	// 绑定的用户已在 Users 中时不重复出现
 	RelayUsers []NodeUser `json:"relay_users,omitempty"`
+	// ExemptIPs 是面板全部管理节点的地址（只含 IP 字面量）：经 dokodemo 中转到达
+	// 目标入站的连接来源 IP 是中转机 IP，不占用户设备数名额（仍计流量和限速）。
+	// 只由面板生成，防止用户借豁免绕过设备数限制
+	ExemptIPs []netip.Addr `json:"exempt_ips,omitempty"`
 }
 
 type NodeInbound struct {

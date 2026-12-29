@@ -149,3 +149,32 @@ func TestSpeedLimit(t *testing.T) {
 		t.Fatalf("取消限速后对已有连接生效: %v %v", err, time.Since(start))
 	}
 }
+
+// TestExemptIPs 中转机 IP 不占设备数：device_limit=1 时中转 IP 与用户 IP 同时在线不拒绝，
+// 两个普通 IP 仍拒绝；豁免 IP 不上报在线，流量照常统计
+func TestExemptIPs(t *testing.T) {
+	u := proxy.NodeUser{ID: 1, UUID: "a", DeviceLimit: 1}
+	l, _ := newTestLimiter(u)
+	l.SetExemptIPs([]netip.Addr{ip("9.9.9.9")})
+
+	relay := accept(t, l, u, "9.9.9.9", func() {})
+	accept(t, l, u, "1.1.1.1", func() {})
+	if _, err := l.Accept(u.Key(), ip("2.2.2.2"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("两个普通 IP 应拒绝，得到 %v", err)
+	}
+	// 其他节点上报的在线 IP 里含中转机 IP 也不占名额
+	l2, _ := newTestLimiter(u)
+	l2.SetExemptIPs([]netip.Addr{ip("9.9.9.9")})
+	l2.SetRemote([]proxy.UserOnline{{UserID: 1, IPs: []netip.Addr{ip("9.9.9.9")}}})
+	accept(t, l2, u, "1.1.1.1", func() {})
+
+	if got := l.Online(); len(got) != 1 || !slices.Equal(got[0].IPs, []netip.Addr{ip("1.1.1.1")}) {
+		t.Fatalf("在线只应含用户 IP，不含中转机 IP: %v", got)
+	}
+	if err := relay.Up(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.TakeTraffic(); !slices.Equal(got, []proxy.UserTraffic{{UserID: 1, Up: 100}}) {
+		t.Fatalf("中转连接流量应照常统计: %v", got)
+	}
+}

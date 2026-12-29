@@ -34,6 +34,8 @@ type Limiter struct {
 	users map[string]*user
 	// 已移出配置但可能还有流量没取走的用户
 	removed map[*user]struct{}
+	// 豁免设备数的来源 IP（面板管理节点地址，经中转到达的连接来源是中转机 IP）
+	exempt map[netip.Addr]bool
 }
 
 type user struct {
@@ -120,6 +122,17 @@ func (m *meter) setSpeed(mbps uint) {
 	m.limiter.Store(rate.NewLimiter(rate.Limit(bytesPerSec), max(int(bytesPerSec/10), minBurst)))
 }
 
+// SetExemptIPs 更新豁免设备数的来源 IP 列表（面板下发的管理节点地址）
+func (l *Limiter) SetExemptIPs(ips []netip.Addr) {
+	exempt := make(map[netip.Addr]bool, len(ips))
+	for _, ip := range ips {
+		exempt[ip.Unmap().WithZone("")] = true
+	}
+	l.mu.Lock()
+	l.exempt = exempt
+	l.mu.Unlock()
+}
+
 // SetRemote 更新各用户在其他节点和其他内核上的在线 IP，没有列出的用户视为没有
 func (l *Limiter) SetRemote(online []proxy.UserOnline) {
 	byID := make(map[uint][]netip.Addr, len(online))
@@ -143,7 +156,7 @@ func (l *Limiter) Accept(key string, src netip.Addr, kick func()) (*Session, err
 	if u == nil {
 		return nil, ErrUnknownUser
 	}
-	if !u.hasSlot(src, l.now()) {
+	if !l.exempt[src] && !u.hasSlot(src, l.now(), l.exempt) {
 		return nil, ErrTooManyDevices
 	}
 	dev := u.devices[src]
@@ -158,8 +171,8 @@ func (l *Limiter) Accept(key string, src netip.Addr, kick func()) (*Session, err
 	return s, nil
 }
 
-// hasSlot 判断 ip 能否使用，已在线的 IP 总是可以
-func (u *user) hasSlot(ip netip.Addr, now time.Time) bool {
+// hasSlot 判断 ip 能否使用，已在线的 IP 总是可以。豁免 IP（中转机）不占名额
+func (u *user) hasSlot(ip netip.Addr, now time.Time, exempt map[netip.Addr]bool) bool {
 	if u.deviceLimit == 0 {
 		return true
 	}
@@ -167,9 +180,14 @@ func (u *user) hasSlot(ip netip.Addr, now time.Time) bool {
 	if slices.Contains(online, ip) || slices.Contains(u.remote, ip) {
 		return true
 	}
-	count := uint(len(online))
+	var count uint
+	for _, o := range online {
+		if !exempt[o] {
+			count++
+		}
+	}
 	for _, r := range u.remote {
-		if !slices.Contains(online, r) {
+		if !exempt[r] && !slices.Contains(online, r) {
 			count++
 		}
 	}
@@ -197,7 +215,9 @@ func (l *Limiter) Online() []proxy.UserOnline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, u := range l.users {
-		if ips := u.online(now); len(ips) > 0 {
+		// 豁免 IP（中转机）不是用户设备，不上报在线，避免面板显示和跨节点计数
+		ips := slices.DeleteFunc(u.online(now), func(ip netip.Addr) bool { return l.exempt[ip] })
+		if len(ips) > 0 {
 			out = append(out, proxy.UserOnline{UserID: u.id, IPs: ips})
 		}
 	}
