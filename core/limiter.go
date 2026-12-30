@@ -194,14 +194,17 @@ func (u *user) hasSlot(ip netip.Addr, now time.Time, exempt map[netip.Addr]bool)
 	return count < u.deviceLimit
 }
 
-// online 返回本内核上的在线 IP，并清掉已离线且没有连接的
+// online 返回本内核上的在线 IP，并清掉已离线且没有连接的。
+// 还有连接的 IP 即使超过窗口没有流量也算在线：客户端的多路复用连接空闲时
+// 不产生流量，只看 lastActive 会让它让出设备名额，第二台设备进来后两台
+// 都能同时使用，设备数限制形同虚设
 func (u *user) online(now time.Time) []netip.Addr {
 	var ips []netip.Addr
 	for ip, d := range u.devices {
 		switch {
-		case now.UnixNano()-d.lastActive.Load() <= int64(onlineWindow):
+		case d.sessions > 0 || now.UnixNano()-d.lastActive.Load() <= int64(onlineWindow):
 			ips = append(ips, ip)
-		case d.sessions == 0:
+		default:
 			delete(u.devices, ip)
 		}
 	}

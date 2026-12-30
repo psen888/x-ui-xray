@@ -54,14 +54,28 @@ func TestDeviceLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.t = c.t.Add(time.Second)
-	// 2.2.2.2 的连接还在，但超过窗口没有流量，让出名额
-	if got := l.Online(); len(got) != 1 || !slices.Equal(got[0].IPs, []netip.Addr{ip("1.1.1.1")}) {
-		t.Fatalf("只有 1.1.1.1 在线，得到 %v", got)
+	// 2.2.2.2 的连接还在，只是超过窗口没有流量，仍占名额
+	if _, err := l.Accept(u.Key(), ip("3.3.3.3"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("空闲但未断开的连接仍应占名额，应拒绝，得到 %v", err)
 	}
+	s2.Close()
+	c.t = c.t.Add(onlineWindow)
 	accept(t, l, u, "3.3.3.3", func() {})
-	if err := s2.Down(ctx, 1); err != nil {
-		t.Fatalf("已建立的连接不受名额影响: %v", err)
+}
+
+// TestDeviceLimitIdleSession 复现 device_limit=1 时手机先连、空闲超过在线窗口后
+// 电脑（不同出口 IP）也能连上，两台同时使用的 bug
+func TestDeviceLimitIdleSession(t *testing.T) {
+	u := proxy.NodeUser{ID: 1, UUID: "a", DeviceLimit: 1}
+	l, c := newTestLimiter(u)
+	phone := accept(t, l, u, "1.1.1.1", func() {})
+	c.t = c.t.Add(onlineWindow + time.Second) // 手机连接还在，但空闲无流量
+	if _, err := l.Accept(u.Key(), ip("2.2.2.2"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("第二台设备应被拒绝，得到 %v", err)
 	}
+	phone.Close()
+	c.t = c.t.Add(onlineWindow + time.Second)
+	accept(t, l, u, "2.2.2.2", func() {})
 }
 
 func TestUpdateKicks(t *testing.T) {
