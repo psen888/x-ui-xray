@@ -114,13 +114,13 @@ func (e *Engine) Apply(cfg proxy.NodeConfig) map[uint]error {
 		if r := e.running[id]; r != nil {
 			r.spec = spec
 			if spec.relay() {
-				e.gate.setRelayUser(r.tag, relayUserKey(spec, byID))
+				e.gate.setRelayUser(r.tag, relayUserKey(spec, byID), spec.relayDeviceOnly)
 			}
 			err = e.updateUsers(r, users)
 		} else {
 			e.started++
 			r = &runningInbound{spec: spec, tag: fmt.Sprintf("in-%d-%d", id, e.started), users: users}
-			e.gate.open(r.tag, spec.relay(), relayUserKey(spec, byID))
+			e.gate.open(r.tag, spec.relay(), relayUserKey(spec, byID), spec.relayDeviceOnly)
 			e.running[id] = r
 			err = e.listen(r)
 		}

@@ -34,14 +34,18 @@ type inboundSpec struct {
 	dk   proxy.DokodemoSettings
 	// 中转绑定的用户 ID，0 表示未绑定。不参与 equal：改绑用户不重启入站
 	relayUserID uint
+	// relayDeviceOnly 是自有目标中转专属端口：只限设备数不计流量。
+	// 同 relayUserID 不参与 equal，变化时由 gate 热更新
+	relayDeviceOnly bool
 }
 
 func newInboundSpec(in proxy.NodeInbound, certs []proxy.Certificate) (*inboundSpec, error) {
 	if err := in.Normalize(); err != nil {
 		return nil, err
 	}
-	s := &inboundSpec{In: in, relayUserID: in.UserID}
+	s := &inboundSpec{In: in, relayUserID: in.UserID, relayDeviceOnly: in.RelayDeviceOnly}
 	s.In.UserID = 0
+	s.In.RelayDeviceOnly = false
 	if tls := in.Security.TLS; tls != nil {
 		i := slices.IndexFunc(certs, func(c proxy.Certificate) bool { return c.ID == tls.CertificateID })
 		if i < 0 || certs[i].CertPEM == "" {

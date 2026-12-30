@@ -178,3 +178,90 @@ func TestExemptIPs(t *testing.T) {
 		t.Fatalf("中转连接流量应照常统计: %v", got)
 	}
 }
+
+// TestRelayDeviceLimit 中转侧设备数限制：limit=1 时第二 IP 被拒；
+// 中转连接空闲超过窗口仍占名额（与直连不同）；断开并超窗后释放；
+// 空闲中转连接仍上报在线，供其他节点计数
+func TestRelayDeviceLimit(t *testing.T) {
+	u := proxy.NodeUser{ID: 1, UUID: "a", DeviceLimit: 1}
+	l, c := newTestLimiter(u)
+
+	s1, err := l.AcceptRelay(u.Key(), ip("1.1.1.1"), func() {})
+	if err != nil {
+		t.Fatalf("第一台设备应能经中转连接: %v", err)
+	}
+	if _, err := l.AcceptRelay(u.Key(), ip("2.2.2.2"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("limit=1 第二 IP 应被拒，得到 %v", err)
+	}
+	// 同 IP 再开连接可以
+	s1b, err := l.AcceptRelay(u.Key(), ip("1.1.1.1"), func() {})
+	if err != nil {
+		t.Fatalf("同 IP 应能再连: %v", err)
+	}
+	s1b.Close()
+
+	// 空闲超过窗口：直连侧会让出名额，中转侧有连接仍占
+	c.t = c.t.Add(onlineWindow + time.Second)
+	if _, err := l.AcceptRelay(u.Key(), ip("2.2.2.2"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("中转连接空闲超窗仍应占名额，得到 %v", err)
+	}
+	if got := l.Online(); len(got) != 1 || !slices.Equal(got[0].IPs, []netip.Addr{ip("1.1.1.1")}) {
+		t.Fatalf("空闲中转连接应仍上报在线: %v", got)
+	}
+
+	// 断开后（已超窗）名额释放
+	s1.Close()
+	s2, err := l.AcceptRelay(u.Key(), ip("2.2.2.2"), func() {})
+	if err != nil {
+		t.Fatalf("断开后第二 IP 应能连接: %v", err)
+	}
+	s2.Close()
+
+	// 直连侧行为不变：空闲超窗让出名额
+	l2, c2 := newTestLimiter(u)
+	accept(t, l2, u, "1.1.1.1", func() {})
+	c2.t = c2.t.Add(onlineWindow + time.Second)
+	accept(t, l2, u, "2.2.2.2", func() {})
+
+	// 其他节点在线 IP 也计入中转侧名额
+	l3, _ := newTestLimiter(u)
+	l3.SetRemote([]proxy.UserOnline{{UserID: 1, IPs: []netip.Addr{ip("3.3.3.3")}}})
+	if _, err := l3.AcceptRelay(u.Key(), ip("1.1.1.1"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("其他节点已有 1 个 IP，中转侧应拒绝新 IP，得到 %v", err)
+	}
+}
+
+// TestRelayDeviceOnlyLimit 自有目标中转专属端口：limit=1 第二 IP 被拒、
+// 空闲超窗仍占名额；上下行不计流量（目标侧统计一次，不双计），
+// 也不受限速影响
+func TestRelayDeviceOnlyLimit(t *testing.T) {
+	u := proxy.NodeUser{ID: 1, UUID: "a", DeviceLimit: 1, SpeedMbps: 1}
+	l, c := newTestLimiter(u)
+
+	s1, err := l.AcceptRelayDeviceOnly(u.Key(), ip("1.1.1.1"), func() {})
+	if err != nil {
+		t.Fatalf("第一台设备应能经专属端口连接: %v", err)
+	}
+	if _, err := l.AcceptRelayDeviceOnly(u.Key(), ip("2.2.2.2"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("limit=1 第二 IP 应被拒，得到 %v", err)
+	}
+	c.t = c.t.Add(onlineWindow + time.Second)
+	if _, err := l.AcceptRelayDeviceOnly(u.Key(), ip("2.2.2.2"), nil); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("空闲超窗仍应占名额，得到 %v", err)
+	}
+	// 大流量不计入、不被限速阻塞
+	start := time.Now()
+	if err := s1.Up(context.Background(), 100_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.Down(context.Background(), 100_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("device-only 连接不应被限速: %v", time.Since(start))
+	}
+	if got := l.TakeTraffic(); len(got) != 0 {
+		t.Fatalf("device-only 连接不应计流量（目标侧统计一次）: %+v", got)
+	}
+	s1.Close()
+}

@@ -59,15 +59,21 @@ type meter struct {
 type device struct {
 	lastActive atomic.Int64 // Unix 纳秒
 	sessions   int
+	// relaySessions 是中转入站上的连接数：中转侧有连接即占设备名额（见 AcceptRelay）
+	relaySessions int
 }
 
 // Session 是一条已通过检查的连接
 type Session struct {
-	l    *Limiter
-	u    *user
-	ip   netip.Addr
-	dev  *device
-	kick func()
+	l     *Limiter
+	u     *user
+	ip    netip.Addr
+	dev   *device
+	relay bool
+	// deviceOnly 是自有目标中转专属端口的连接：只占设备名额，
+	// 不计流量、不限速（流量在目标入站统计一次）
+	deviceOnly bool
+	kick       func()
 }
 
 func NewLimiter() *Limiter {
@@ -149,6 +155,27 @@ func (l *Limiter) SetRemote(online []proxy.UserOnline) {
 // Accept 在认证出用户、开始转发前调用，key 为 proxy.NodeUser.Key()。用户不在当前配置中、
 // 凭据已重置或设备数超出名额时返回错误，内核应关闭连接。之后用户被移出配置时，Limiter 调用 kick 断开这条连接
 func (l *Limiter) Accept(key string, src netip.Addr, kick func()) (*Session, error) {
+	return l.accept(key, src, kick, false, false)
+}
+
+// AcceptRelay 是中转入站（dokodemo-door 绑定用户/自动专属端口）连接的检查：
+// 中转机能看到用户真实来源 IP 且知道用户，在中转侧按套餐 device_limit 限制，
+// 目标侧看到的只是中转机 IP 并被豁免，不再重复计数。
+// 与直连不同，中转连接有连接即占名额：客户端多路复用连接空闲时不产生流量，
+// 只看 lastActive 会让名额被第二台设备拿走、两台同时可用。
+// 未绑定用户的共享端口不走这里（无法区分用户，保持可用不限制）
+func (l *Limiter) AcceptRelay(key string, src netip.Addr, kick func()) (*Session, error) {
+	return l.accept(key, src, kick, true, false)
+}
+
+// AcceptRelayDeviceOnly 是自有目标自动中转专属端口的检查：与 AcceptRelay 一样
+// 在中转侧按真实来源 IP 限设备数，但不计流量、不限速——目标是本面板管理入站，
+// 流量已在目标侧按凭据用户统计一次，中转再计会双倍
+func (l *Limiter) AcceptRelayDeviceOnly(key string, src netip.Addr, kick func()) (*Session, error) {
+	return l.accept(key, src, kick, true, true)
+}
+
+func (l *Limiter) accept(key string, src netip.Addr, kick func(), relay, deviceOnly bool) (*Session, error) {
 	src = src.Unmap().WithZone("")
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -156,7 +183,7 @@ func (l *Limiter) Accept(key string, src netip.Addr, kick func()) (*Session, err
 	if u == nil {
 		return nil, ErrUnknownUser
 	}
-	if !l.exempt[src] && !u.hasSlot(src, l.now(), l.exempt) {
+	if !l.exempt[src] && !u.hasSlot(src, l.now(), l.exempt, relay) {
 		return nil, ErrTooManyDevices
 	}
 	dev := u.devices[src]
@@ -166,17 +193,29 @@ func (l *Limiter) Accept(key string, src netip.Addr, kick func()) (*Session, err
 	}
 	dev.lastActive.Store(l.now().UnixNano())
 	dev.sessions++
-	s := &Session{l: l, u: u, ip: src, dev: dev, kick: kick}
+	if relay {
+		dev.relaySessions++
+	}
+	s := &Session{l: l, u: u, ip: src, dev: dev, relay: relay, deviceOnly: deviceOnly, kick: kick}
 	u.sessions[s] = struct{}{}
 	return s, nil
 }
 
-// hasSlot 判断 ip 能否使用，已在线的 IP 总是可以。豁免 IP（中转机）不占名额
-func (u *user) hasSlot(ip netip.Addr, now time.Time, exempt map[netip.Addr]bool) bool {
+// hasSlot 判断 ip 能否使用，已在线的 IP 总是可以。豁免 IP（中转机）不占名额。
+// relay 为 true 时在线判定把仍有连接的 IP 也算上（中转侧有连接占名额，
+// 见 AcceptRelay）；直连侧保持只看最近流量窗口的原行为
+func (u *user) hasSlot(ip netip.Addr, now time.Time, exempt map[netip.Addr]bool, relay bool) bool {
 	if u.deviceLimit == 0 {
 		return true
 	}
 	online := u.online(now)
+	if relay {
+		for addr, d := range u.devices {
+			if d.sessions > 0 && !slices.Contains(online, addr) {
+				online = append(online, addr)
+			}
+		}
+	}
 	if slices.Contains(online, ip) || slices.Contains(u.remote, ip) {
 		return true
 	}
@@ -215,8 +254,15 @@ func (l *Limiter) Online() []proxy.UserOnline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, u := range l.users {
+		ips := u.online(now)
+		// 中转连接空闲超窗仍占名额，也要上报在线，其他节点才能把这个 IP 计入设备数
+		for addr, d := range u.devices {
+			if d.relaySessions > 0 && !slices.Contains(ips, addr) {
+				ips = append(ips, addr)
+			}
+		}
 		// 豁免 IP（中转机）不是用户设备，不上报在线，避免面板显示和跨节点计数
-		ips := slices.DeleteFunc(u.online(now), func(ip netip.Addr) bool { return l.exempt[ip] })
+		ips = slices.DeleteFunc(ips, func(ip netip.Addr) bool { return l.exempt[ip] })
 		if len(ips) > 0 {
 			out = append(out, proxy.UserOnline{UserID: u.id, IPs: ips})
 		}
@@ -267,8 +313,11 @@ func (s *Session) Down(ctx context.Context, n int) error {
 }
 
 func (s *Session) pass(ctx context.Context, m *meter, n int) error {
-	m.bytes.Add(int64(n))
 	s.dev.lastActive.Store(s.l.now().UnixNano())
+	if s.deviceOnly {
+		return nil
+	}
+	m.bytes.Add(int64(n))
 	l := m.limiter.Load()
 	if l == nil {
 		return nil
@@ -290,4 +339,7 @@ func (s *Session) Close() {
 	defer s.l.mu.Unlock()
 	delete(s.u.sessions, s)
 	s.dev.sessions--
+	if s.relay {
+		s.dev.relaySessions--
+	}
 }

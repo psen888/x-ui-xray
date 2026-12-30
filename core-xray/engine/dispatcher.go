@@ -33,34 +33,40 @@ type gate struct {
 	mu      sync.Mutex
 	// 键为入站的 tag，不在其中的入站视为已停止
 	conns map[string]map[*conn]struct{}
-	// relay 为中转入站的 tag 到绑定用户的 Key：空串表示未绑定，不限流、不计流量；
-	// 绑定了但用户不在当前配置中时是一个 Limiter 里不存在的 Key，连接会被拒绝
-	relay map[string]string
+	// relay 为中转入站的 tag 到绑定用户：key 空串表示未绑定，不限流、不计流量；
+	// 绑定了但用户不在当前配置中时 key 是一个 Limiter 里不存在的 Key，连接会被拒绝；
+	// deviceOnly 表示自有目标专属端口，只限设备数不计流量
+	relay map[string]relayBinding
 }
 
 type conn struct{ cancel context.CancelFunc }
 
+type relayBinding struct {
+	key        string
+	deviceOnly bool
+}
+
 func newGate(l *core.Limiter) *gate {
-	return &gate{limiter: l, conns: make(map[string]map[*conn]struct{}), relay: make(map[string]string)}
+	return &gate{limiter: l, conns: make(map[string]map[*conn]struct{}), relay: make(map[string]relayBinding)}
 }
 
 // open 登记入站；relay 为 true 时 userKey 是中转绑定的用户 Key，未绑定传空串
-func (g *gate) open(tag string, relay bool, userKey string) {
+func (g *gate) open(tag string, relay bool, userKey string, deviceOnly bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.conns[tag] = make(map[*conn]struct{})
 	if relay {
-		g.relay[tag] = userKey
+		g.relay[tag] = relayBinding{userKey, deviceOnly}
 	}
 }
 
 // setRelayUser 更新运行中中转入站绑定的用户，不重启入站；已有连接继续按原用户计流量，
 // 用户被移出配置时由 Limiter 断开
-func (g *gate) setRelayUser(tag, userKey string) {
+func (g *gate) setRelayUser(tag, userKey string, deviceOnly bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, ok := g.relay[tag]; ok {
-		g.relay[tag] = userKey
+		g.relay[tag] = relayBinding{userKey, deviceOnly}
 	}
 }
 
@@ -81,7 +87,7 @@ func (g *gate) enter(in *session.Inbound, cancel context.CancelFunc) (*core.Sess
 		return nil, nil, errNoUser
 	}
 	g.mu.Lock()
-	relayKey, relay := g.relay[in.Tag]
+	binding, relay := g.relay[in.Tag]
 	g.mu.Unlock()
 	if in.User == nil && !relay {
 		return nil, nil, errNoUser
@@ -106,15 +112,23 @@ func (g *gate) enter(in *session.Inbound, cancel context.CancelFunc) (*core.Sess
 		delete(conns, c)
 		g.mu.Unlock()
 	}
-	if relay && relayKey == "" {
+	if relay && binding.key == "" {
 		// 未绑定的中转连接不对应用户：不限流、不计流量，返回空会话
 		return nil, leave, nil
 	}
-	key := relayKey
+	key := binding.key
 	if !relay {
 		key = in.User.Email
 	}
-	s, err := g.limiter.Accept(key, src, cancel)
+	// 中转绑定/专属端口连接在中转侧限设备数（真实来源 IP、有连接占名额），
+	// 直连连接保持原判定
+	accept := g.limiter.Accept
+	if relay && binding.deviceOnly {
+		accept = g.limiter.AcceptRelayDeviceOnly
+	} else if relay {
+		accept = g.limiter.AcceptRelay
+	}
+	s, err := accept(key, src, cancel)
 	if err != nil {
 		leave()
 		return nil, nil, err

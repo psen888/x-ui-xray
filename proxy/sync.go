@@ -29,6 +29,10 @@ type NodeInbound struct {
 	// 用户不可用（禁用/到期/流量用完）时中转停止转发。0 表示不绑定，照常转发不统计。
 	// 中转没有认证、无法区分连接属于谁，所以只能绑一个用户
 	UserID uint `json:"user_id,omitempty"`
+	// RelayDeviceOnly 只用于自动中转目标是本面板管理入站的专属端口：
+	// 中转侧只按 UserID 限设备数，不计流量、不限速，流量只在目标入站
+	// 按凭据用户统计一次，避免串账/双倍计数
+	RelayDeviceOnly bool `json:"relay_device_only,omitempty"`
 	Inbound
 }
 
